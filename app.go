@@ -195,8 +195,7 @@ func (a *App) SetLanguage(lang string) error {
 	return a.store.SetLanguage(lang)
 }
 
-// ListTrustedCertificates returns every "host:port" address with an RDP
-// TLS certificate pinned via trust-on-first-use.
+// ListTrustedCertificates returns the RDP and VNC endpoints with pinned certificates.
 func (a *App) ListTrustedCertificates() []string {
 	if a.store == nil {
 		return nil
@@ -204,11 +203,8 @@ func (a *App) ListTrustedCertificates() []string {
 	return a.store.TrustedCertificates()
 }
 
-// ForgetCertificate un-pins a trusted RDP certificate — the next
-// connection to addr pins whatever certificate it presents instead of
-// being rejected for not matching the old one. Use after a legitimate
-// server change (reinstall, renewed cert); for anything else, a mismatch
-// is more likely a real problem than something to dismiss.
+// ForgetCertificate removes a certificate pin after a legitimate server
+// change, so a subsequent connection can establish trust again.
 func (a *App) ForgetCertificate(addr string) error {
 	if a.store == nil {
 		return fmt.Errorf("config store unavailable")
@@ -399,16 +395,20 @@ func (a *App) dialSession(ctx context.Context, protocol, addr, username, passwor
 			runFn:   func(sess *wsbridge.Session) error { return client.Run(ctx, sess) },
 		}, nil
 	default:
-		quality := "balanced"
-		if a.store != nil {
-			quality = a.store.VNCQuality()
-		}
-		client, err := rfb.Dial(ctx, addr, rfb.DialOptions{
+		opts := rfb.DialOptions{
 			Username:    username,
 			Password:    password,
-			Quality:     quality,
 			DialTimeout: 10 * time.Second,
-		})
+		}
+		if a.store != nil {
+			key := "vnc://" + addr
+			opts.Quality = a.store.VNCQuality()
+			opts.RequireVeNCrypt = a.store.HasTrustedCertificate(key)
+			opts.VerifyCertificate = func(fingerprint string) error {
+				return a.trustVNCCertificate(key, fingerprint)
+			}
+		}
+		client, err := rfb.Dial(ctx, addr, opts)
 		if err != nil {
 			return sessionConn{}, err
 		}
@@ -418,6 +418,29 @@ func (a *App) dialSession(ctx context.Context, protocol, addr, username, passwor
 			runFn:   func(sess *wsbridge.Session) error { return client.Run(ctx, sess) },
 		}, nil
 	}
+}
+
+func (a *App) trustVNCCertificate(key, fingerprint string) error {
+	if !a.store.HasTrustedCertificate(key) {
+		const trust = "Trust certificate"
+		const cancel = "Cancel"
+		answer, err := runtime.MessageDialog(a.ctx, runtime.MessageDialogOptions{
+			Type:  runtime.QuestionDialog,
+			Title: "Verify VNC server certificate",
+			Message: fmt.Sprintf("Server: %s\n\nSHA-256 fingerprint:\n%s\n\nCompare this with the fingerprint from a trusted source before accepting. Your password has not been sent.",
+				key, fingerprint),
+			Buttons:       []string{cancel, trust},
+			DefaultButton: cancel,
+			CancelButton:  cancel,
+		})
+		if err != nil {
+			return err
+		}
+		if answer != trust {
+			return fmt.Errorf("VNC server certificate was not trusted")
+		}
+	}
+	return a.store.VerifyOrTrustCertificate(key, fingerprint)
 }
 
 // reconnectInitialDelay/MaxDelay bound the exponential backoff between
