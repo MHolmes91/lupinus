@@ -57,7 +57,7 @@ func (a *App) startup(ctx context.Context) {
 	}
 	a.bridgeURL = url
 
-	go a.startTray()
+	a.startTray()
 }
 
 func (a *App) shutdown(ctx context.Context) {
@@ -69,19 +69,7 @@ func (a *App) shutdown(ctx context.Context) {
 	if a.bridge != nil {
 		a.bridge.Stop()
 	}
-	systray.Quit()
-}
-
-// startTray runs getlantern/systray's blocking event loop. It's launched
-// from a goroutine in startup — deliberately not from main() — so that
-// `wails.Run` (called directly from main) remains the process's primary
-// blocking call. See main.go's doc comment for why: `wails build`
-// compiles and runs this binary to generate bindings, and that step hangs
-// forever if the program can't reach a natural exit point on its own,
-// which it never could if systray's own event loop were the outer call.
-func (a *App) startTray() {
-	goruntime.LockOSThread()
-	systray.Run(a.onTrayReady, a.onTrayExit)
+	stopTray()
 }
 
 func (a *App) onTrayReady() {
@@ -112,8 +100,6 @@ func (a *App) onTrayReady() {
 		}
 	}()
 }
-
-func (a *App) onTrayExit() {}
 
 func (a *App) showWindow() {
 	runtime.WindowShow(a.ctx)
